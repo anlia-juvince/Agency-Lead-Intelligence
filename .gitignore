@@ -1,0 +1,16 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.streamlit/secrets.toml
+.DS_Store
+*.db
+*.sqlite
+*.sqlite3
+reports/
+
+.env
+venv/
+__pycache__/
+*.pyc
