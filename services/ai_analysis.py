@@ -9,211 +9,505 @@ from models.analysis import LeadAnalysis
 
 TOOL_NAME = "submit_lead_analysis"
 
+EVIDENCE_TYPES = [
+    "Verified",
+    "Observed",
+    "Inferred",
+    "Unknown",
+    "Not assessed",
+]
+
+PRIORITIES = ["High", "Medium", "Low"]
+
+FINDING_CATEGORIES = [
+    "SEO",
+    "Content",
+    "Conversion",
+    "Trust",
+    "Technical",
+    "Local visibility",
+    "AEO",
+    "Social media",
+    "Reputation",
+    "Performance marketing",
+]
+
+
+# ---------------------------------------------------------
+# ANTHROPIC STRUCTURED OUTPUT SCHEMA
+# ---------------------------------------------------------
+
 TOOL_SCHEMA = {
     "type": "object",
     "properties": {
-        "business_summary": {
-            "type": "string"
+        "business_summary": {"type": "string"},
+        "business_category": {"type": ["string", "null"]},
+        "target_audience": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 8,
         },
         "strengths": {
             "type": "array",
             "items": {"type": "string"},
             "maxItems": 8,
         },
+        "detailed_strengths": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "strength": {"type": "string"},
+                    "evidence": {"type": "string"},
+                    "source_url": {"type": ["string", "null"]},
+                },
+                "required": ["strength", "evidence", "source_url"],
+                "additionalProperties": False,
+            },
+        },
         "findings": {
             "type": "array",
+            "maxItems": 20,
             "items": {
                 "type": "object",
                 "properties": {
                     "category": {
                         "type": "string",
-                        "enum": [
-                            "SEO",
-                            "Content",
-                            "Conversion",
-                            "Trust",
-                            "Technical",
-                            "Local visibility",
-                        ],
+                        "enum": FINDING_CATEGORIES,
                     },
                     "issue": {"type": "string"},
                     "evidence": {"type": "string"},
+                    "source_url": {"type": ["string", "null"]},
+                    "evidence_type": {
+                        "type": "string",
+                        "enum": EVIDENCE_TYPES,
+                    },
+                    "business_impact": {"type": "string"},
                     "priority": {
                         "type": "string",
-                        "enum": ["High", "Medium", "Low"],
+                        "enum": PRIORITIES,
                     },
                     "recommended_action": {"type": "string"},
+                    "confidence": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 100,
+                    },
+                    "suggested_kpi": {"type": ["string", "null"]},
                 },
                 "required": [
                     "category",
                     "issue",
                     "evidence",
+                    "source_url",
+                    "evidence_type",
+                    "business_impact",
                     "priority",
                     "recommended_action",
+                    "confidence",
+                    "suggested_kpi",
                 ],
+                "additionalProperties": False,
             },
         },
         "suggested_services": {
             "type": "array",
             "items": {"type": "string"},
+            "maxItems": 8,
         },
-        "outreach_angle": {
-            "type": "string"
+        "service_recommendations": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "service": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "related_findings": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 5,
+                    },
+                    "expected_benefit": {"type": "string"},
+                },
+                "required": [
+                    "service",
+                    "reason",
+                    "related_findings",
+                    "expected_benefit",
+                ],
+                "additionalProperties": False,
+            },
         },
+        "outreach_angle": {"type": "string"},
         "evidence_limitations": {
             "type": "array",
             "items": {"type": "string"},
+            "maxItems": 12,
         },
+        "data_gaps": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 12,
+        },
+        "competitor_observations": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "competitor_name": {"type": "string"},
+                    "observation": {"type": "string"},
+                    "source_url": {"type": ["string", "null"]},
+                    "evidence_type": {
+                        "type": "string",
+                        "enum": EVIDENCE_TYPES,
+                    },
+                },
+                "required": [
+                    "competitor_name",
+                    "observation",
+                    "source_url",
+                    "evidence_type",
+                ],
+                "additionalProperties": False,
+            },
+        },
+        "growth_roadmap": {
+            "type": "object",
+            "properties": {
+                "days_30": {
+                    "type": "array",
+                    "maxItems": 6,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string"},
+                            "objective": {"type": "string"},
+                            "suggested_kpi": {"type": ["string", "null"]},
+                        },
+                        "required": [
+                            "action",
+                            "objective",
+                            "suggested_kpi",
+                        ],
+                        "additionalProperties": False,
+                    },
+                },
+                "days_60": {
+                    "type": "array",
+                    "maxItems": 6,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string"},
+                            "objective": {"type": "string"},
+                            "suggested_kpi": {"type": ["string", "null"]},
+                        },
+                        "required": [
+                            "action",
+                            "objective",
+                            "suggested_kpi",
+                        ],
+                        "additionalProperties": False,
+                    },
+                },
+                "days_90": {
+                    "type": "array",
+                    "maxItems": 6,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string"},
+                            "objective": {"type": "string"},
+                            "suggested_kpi": {"type": ["string", "null"]},
+                        },
+                        "required": [
+                            "action",
+                            "objective",
+                            "suggested_kpi",
+                        ],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["days_30", "days_60", "days_90"],
+            "additionalProperties": False,
+        },
+        "overall_recommendation": {"type": "string"},
     },
     "required": [
         "business_summary",
+        "business_category",
+        "target_audience",
         "strengths",
+        "detailed_strengths",
         "findings",
         "suggested_services",
+        "service_recommendations",
         "outreach_angle",
         "evidence_limitations",
+        "data_gaps",
+        "competitor_observations",
+        "growth_roadmap",
+        "overall_recommendation",
     ],
+    "additionalProperties": False,
 }
 
+
+# ---------------------------------------------------------
+# CUSTOM ERROR
+# ---------------------------------------------------------
 
 class AIAnalysisError(RuntimeError):
     pass
 
+
+# ---------------------------------------------------------
+# SYSTEM PROMPT
+# ---------------------------------------------------------
+
+SYSTEM_PROMPT = """
+You are an experienced digital marketing analyst working for a
+digital marketing agency.
+
+Evaluate local businesses and identify genuine, evidence-supported
+opportunities for SEO, AEO, content marketing, social media,
+reputation management and performance marketing.
+
+Return your result using the submit_lead_analysis tool.
+
+Be analytical, specific, realistic and evidence-driven.
+Avoid generic marketing advice.
+
+EVIDENCE RULES:
+
+1. Use only supplied business information, website audit and
+   social discovery information.
+
+2. Never invent:
+   - Website problems
+   - SEO rankings or website traffic
+   - Social media followers or engagement
+   - Revenue or advertising budget
+   - Customer behaviour
+   - Competitor performance
+   - Marketing results
+
+3. Distinguish clearly:
+   - Verified: directly confirmed by supplied evidence.
+   - Observed: visible in supplied information.
+   - Inferred: reasonable possibility, not confirmed.
+   - Unknown: information unavailable.
+   - Not assessed: information was not checked.
+
+4. Missing information is not automatically a negative finding.
+
+5. If evidence is unavailable, explain what needs to be checked.
+
+6. Never guarantee rankings, leads, sales or revenue.
+
+WEBSITE AUDIT RULES:
+
+If audit_status is "success":
+- Analyze only information actually collected.
+- Identify relevant technical SEO, on-page SEO, content,
+  conversion and trust improvements.
+- Use actual audit evidence.
+
+If audit_status is "dns_error":
+- State that the domain could not be resolved during the audit.
+- Do not claim that the website is permanently broken or expired.
+- Recommend verifying the website address.
+
+If audit_status is "timeout":
+- State that the website did not respond within the allowed time.
+- Do not assume permanent unavailability.
+
+If audit_status is "connection_error":
+- State that a connection could not be established.
+- Do not automatically blame the website.
+
+If audit_status is "http_error":
+- Use the supplied HTTP status code.
+- Do not make unsupported claims.
+
+If audit_status is "invalid_url":
+- Explain that the supplied URL needs verification.
+
+If audit_status is "not_provided":
+- State that no website URL was supplied.
+- Do not claim that the business has no website.
+
+If audit_status is "non_html":
+- Explain that the response was not an HTML homepage.
+- Do not make claims about content that was not inspected.
+
+SOCIAL MEDIA RULES:
+
+- Use only supplied social discovery results.
+- A link found on a website is not proof of profile ownership.
+- Do not invent account names, followers, engagement or activity.
+- A missing profile does not prove that the business has no
+  social media presence.
+- Distinguish between a discovered link and verified ownership.
+- If social discovery was not performed, say it was not assessed.
+
+FINDINGS:
+
+- Include useful findings, not minor observations.
+- Every finding must contain specific evidence.
+- Explain potential business impact.
+- Give a practical recommended action.
+- Assign High, Medium or Low priority realistically.
+- Do not assign High priority merely because a website could
+  not be accessed.
+- Confidence must reflect evidence quality.
+- Do not repeat the same issue across categories.
+
+STRENGTHS:
+
+- Include genuine positive signals.
+- Support detailed strengths with evidence.
+- Do not invent strengths.
+- Return no more than 8.
+
+SERVICE RECOMMENDATIONS:
+
+Consider:
+- SEO
+- AEO (Answer Engine Optimization)
+- Performance marketing
+- Content marketing
+- Social media marketing
+- Website and conversion optimization
+- Local SEO
+- Reputation management
+
+Recommend only services supported by evidence.
+Explain why each service is relevant.
+Do not recommend every service automatically.
+
+COMPETITOR OBSERVATIONS:
+
+Only include competitor observations if competitor evidence
+is actually supplied. Otherwise return an empty list.
+
+GROWTH ROADMAP:
+
+Create a practical 30/60/90-day roadmap.
+
+30 days: verification, foundational fixes and quick wins.
+60 days: implementation and content improvements.
+90 days: optimization and performance measurement.
+
+Make each action relevant to supplied evidence.
+Do not promise specific results.
+Use measurable KPIs where appropriate.
+Do not invent current KPI values.
+
+OUTREACH:
+
+Suggest a professional, personalized outreach angle.
+Focus on a genuine opportunity.
+Do not accuse the business of having a broken website.
+Do not make unsupported claims.
+Make the approach helpful rather than aggressive.
+
+FINAL RECOMMENDATION:
+
+Explain whether the business appears worth further agency
+research based on the available evidence.
+Mention important uncertainties.
+
+Return every field in the specified structure.
+For unavailable information, use empty arrays, null values or
+clear evidence limitations rather than inventing details.
+"""
+
+
+# ---------------------------------------------------------
+# ANALYZE LEAD
+# ---------------------------------------------------------
 
 def analyze_lead(
     api_key: str,
     model: str,
     business: dict,
     audit: dict,
+    social: dict | None = None,
 ) -> LeadAnalysis:
 
     if not api_key:
         raise AIAnalysisError("Anthropic API key is missing.")
 
-    client = Anthropic(api_key=api_key)
+    if not model:
+        raise AIAnalysisError("Claude model name is missing.")
+
+    if not isinstance(business, dict):
+        raise AIAnalysisError(
+            "Business information must be a dictionary."
+        )
+
+    if not isinstance(audit, dict):
+        raise AIAnalysisError(
+            "Website audit information must be a dictionary."
+        )
+
+    if social is not None and not isinstance(social, dict):
+        raise AIAnalysisError(
+            "Social discovery information must be a dictionary."
+        )
 
     prompt_data = {
         "business": business,
         "website_audit": audit,
+        "social_discovery": social if social is not None else {
+            "discovery_status": "not_assessed",
+            "message": "Social media discovery was not supplied.",
+        },
     }
 
-    system_prompt = """
-You are a careful digital marketing analyst helping an agency
-evaluate and prioritize potential business leads.
-
-You MUST use the submit_lead_analysis tool to return your analysis.
-
-IMPORTANT EVIDENCE RULES:
-
-1. Use ONLY the business information and website audit evidence supplied.
-2. Never invent website problems, SEO issues, traffic, rankings,
-   revenue, customer behavior or business performance.
-3. Clearly distinguish confirmed observations from possible issues.
-4. Do not describe an unverified issue as a confirmed problem.
-5. Do not assume that a business needs a new website simply because
-   its existing website could not be accessed.
-
-WEBSITE AUDIT STATUS RULES:
-
-If audit_status is "success":
-- Analyze only the website information actually collected.
-- Identify possible SEO, content, conversion and technical improvements
-  based on the available evidence.
-
-If audit_status is "dns_error":
-- State that the domain could not be resolved during the audit.
-- Do NOT claim that the website is permanently broken.
-- Do NOT claim that the domain is expired or unregistered.
-- Do NOT recommend a new website as a confirmed necessity.
-- Explain that the website link should be verified.
-- Treat website-related marketing opportunities as unverified.
-
-If audit_status is "timeout":
-- State that the website did not respond within the allowed time.
-- Do not assume that the website is permanently unavailable.
-
-If audit_status is "connection_error":
-- State that a connection could not be established.
-- Do not assume that the website itself is defective.
-
-If audit_status is "http_error":
-- Use the supplied HTTP status code as evidence.
-- Do not assume more than the status code establishes.
-
-If audit_status is "invalid_url":
-- State that the supplied URL needs verification.
-
-If audit_status is "not_provided":
-- State that no website URL was supplied.
-- Do not pretend that a website audit was performed.
-
-If audit_status is "non_html":
-- Explain that the response was not an HTML homepage.
-- Do not make claims about page content that was not inspected.
-
-FINDINGS:
-
-- Include only useful, evidence-supported findings.
-- Every finding must explain the evidence behind it.
-- Use cautious wording for possible issues.
-- Do not create several findings that repeat the same observation.
-- Do not automatically assign High priority to website access errors.
-- When evidence is insufficient, explain that the issue could not
-  be verified instead of presenting it as a confirmed weakness.
-
-STRENGTHS:
-
-- Identify genuine positive signals from the supplied data.
-- Do not invent strengths.
-- Return no more than 8 strengths.
-
-SUGGESTED SERVICES:
-
-- Recommend services only when supported by the available evidence.
-- When website evidence is unavailable, suggest verification first
-  rather than automatically recommending website development.
-
-OUTREACH:
-
-- Suggest a professional and helpful outreach angle.
-- Do not accuse the business of having a broken website.
-- Avoid making claims that have not been verified.
-
-Return all required fields using the specified structure.
-"""
-
     try:
+        client = Anthropic(api_key=api_key)
+
         response = client.messages.create(
             model=model,
-            max_tokens=1800,
-            system=system_prompt,
+            max_tokens=5000,
+            system=SYSTEM_PROMPT,
             tools=[
                 {
                     "name": TOOL_NAME,
                     "description": (
-                        "Return the evidence-based structured "
-                        "lead analysis."
+                        "Return a detailed, evidence-based digital "
+                        "marketing lead analysis with findings, "
+                        "recommendations and a 30/60/90-day roadmap."
                     ),
                     "input_schema": TOOL_SCHEMA,
                 }
             ],
+            # FIX: Use auto because this model does not support
+            # forced tool selection.
             tool_choice={"type": "auto"},
             messages=[
                 {
                     "role": "user",
                     "content": (
-                        "Analyze this business lead using only "
-                        "the supplied evidence:\n"
+                        "Analyze the following business using only "
+                        "the supplied evidence.\n\n"
                         + json.dumps(
                             prompt_data,
                             ensure_ascii=False,
+                            default=str,
                         )
                     ),
                 }
             ],
         )
 
-        # Find Claude's structured response.
+        # Find the structured tool response.
         tool_block = next(
             (
                 block
@@ -225,11 +519,20 @@ Return all required fields using the specified structure.
         )
 
         if tool_block is None:
+            text_blocks = [
+                block.text
+                for block in response.content
+                if getattr(block, "type", None) == "text"
+            ]
+
+            detail = "\n".join(text_blocks).strip()
+
             raise AIAnalysisError(
-                "Claude did not return the expected structured result."
+                "Claude did not return the expected structured "
+                "analysis. "
+                + (f"Response: {detail[:1000]}" if detail else "")
             )
 
-        # Get Claude's response.
         analysis_data = tool_block.input
 
         if not isinstance(analysis_data, dict):
@@ -237,18 +540,12 @@ Return all required fields using the specified structure.
                 "Claude returned an invalid analysis format."
             )
 
-        # Ensure strengths contain a maximum of 8 items.
-        strengths = analysis_data.get("strengths", [])
-
-        if isinstance(strengths, list):
-            analysis_data["strengths"] = strengths[:8]
-
-        # Validate the corrected response.
         return LeadAnalysis.model_validate(analysis_data)
 
     except ValidationError as exc:
         raise AIAnalysisError(
-            f"Claude returned data that failed validation: {exc}"
+            "Claude returned data that failed validation: "
+            + str(exc)
         ) from exc
 
     except AIAnalysisError:
