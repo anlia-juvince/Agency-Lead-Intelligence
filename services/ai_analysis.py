@@ -24,18 +24,9 @@ EVIDENCE_TYPES = [
     "Not assessed",
 ]
 
-PRIORITIES = [
-    "High",
-    "Medium",
-    "Low",
-]
+PRIORITIES = ["High", "Medium", "Low"]
 
-AUDIT_PRIORITIES = [
-    "High",
-    "Medium",
-    "Low",
-    "Not assessed",
-]
+AUDIT_PRIORITIES = ["High", "Medium", "Low", "Not assessed"]
 
 AUDIT_STATUSES = [
     "Meets best practice",
@@ -126,7 +117,8 @@ def _enum(values):
 
 
 def _nullable_enum(values):
-    return {"type": ["string", "null"], "enum": values + [None]}
+    # Enum values include None; no separate nullable type needed.
+    return {"enum": values + [None]}
 
 
 def _integer(minimum=None, maximum=None):
@@ -389,61 +381,25 @@ Verified, Observed, Inferred, Unknown, Not assessed.
 ==================================================
 
 You MUST set evidence_sufficiency to one of:
-
-- "sufficient":
-    The website was inspected AND social discovery
-    completed AND Google Places returned contact info.
-    You may populate findings for all factors.
-
-- "partial":
-    Some evidence sources succeeded and others failed
-    (e.g. website inspected but social not assessed,
-    or Google Places data only). Populate findings
-    for the sources that did succeed and list the
-    missing sources in blocking_gaps.
-
-- "insufficient":
-    The website audit failed or returned no data,
-    social discovery did not run, and only basic
-    Google Places listing data is available. You
-    MUST still return:
-      - a non-empty business_summary describing
-        only the Google Places facts
-      - a non-empty outreach_angle based on the
-        available facts
-      - at least one blocking_gap explaining what
-        is missing
-    Do NOT leave business_summary empty and do NOT
-    return empty findings with no explanation.
+"sufficient", "partial", "insufficient".
 
 blocking_gaps MUST be a non-empty list of short
 strings whenever evidence_sufficiency is "partial"
-or "insufficient". Each string names one specific
-missing evidence item (e.g. "Website audit could not
-complete — website cannot be assessed").
+or "insufficient".
 
 ==================================================
 5. BUSINESS SUMMARY (ALWAYS REQUIRED)
 ==================================================
 
 Even when evidence is limited, write a factual
-summary using:
-- Business name
-- Primary category and other categories
-- Address
-- Rating and review count (if supplied)
-- Phone, website, opening hours (if supplied)
-- Any website or social evidence that WAS collected
-
-If the website audit failed, say so explicitly in
-the summary. Do not invent content.
+summary using the supplied Google Places facts.
+If the website audit failed, say so explicitly.
 
 ==================================================
 6. BUSINESS STRENGTHS
 ==================================================
 
 Include only strengths supported by evidence.
-Do not create eight strengths just to fill the list.
 
 ==================================================
 7. WEBSITE AUDIT
@@ -451,32 +407,16 @@ Do not create eight strengths just to fill the list.
 
 Use only checks actually returned by the auditor.
 If fetch_success is not True: mark all website
-and SEO areas as Not assessed. Never claim the
-website has missing title, headings or SEO
-problems from a failed request.
+and SEO areas as Not assessed.
 
 ==================================================
 8. SOCIAL MEDIA DISCOVERY
 ==================================================
 
-Understand these statuses:
-
-success: website inspection completed; not every
-platform was independently searched.
-
-found_but_not_verified: URL found on website;
-ownership and activity not verified.
-
-not_found: no link on inspected pages; does not
-prove no accounts exist.
-
-could_not_access: website-based discovery could not
-run; does not prove absence.
-
-not_started / error: discovery did not complete.
-
-Do not invent followers, likes, engagement, posting
-frequency, or content performance.
+Understand these statuses: success,
+found_but_not_verified, not_found, could_not_access,
+not_started, error. Do not invent followers, likes,
+engagement, posting frequency, or content performance.
 
 ==================================================
 9. INDUSTRY BEST-PRACTICE AUDIT
@@ -498,32 +438,12 @@ Return all ten areas using these canonical names:
 Use these statuses: "Meets best practice",
 "Needs improvement", "Needs review", "Not assessed".
 
-Unknown / Not assessed evidence:
-  status = "Not assessed", priority = "Not assessed",
-  gap = "Not assessed."
-
-Inferred evidence:
-  status = "Needs review".
-
-Never mark an area as meeting best practice merely
-because no problem was detected.
-
 ==================================================
 10. BUSINESS FINDINGS
 ==================================================
 
 Create findings ONLY for real, supported opportunities.
-Every finding must contain: category, issue, evidence,
-source_url, evidence_type, business_impact, priority,
-recommended_action, agency_service, confidence,
-suggested_kpi.
-
-Do NOT create findings to fill the list. If evidence
-is insufficient, say so in blocking_gaps and return
-an empty findings list (use [] — NOT an empty string "")
-— but ONLY after you have also filled
-evidence_sufficiency = "insufficient" and a non-empty
-business_summary + blocking_gaps.
+Do NOT create findings to fill the list.
 
 ==================================================
 11. AGENCY SERVICES
@@ -531,58 +451,56 @@ business_summary + blocking_gaps.
 
 Agency offers exactly three services:
 SEO, AEO, Performance marketing.
-
-Recommend a service ONLY when supplied evidence
-supports a genuine opportunity. Each reason <= 500
-characters. Do not promise guaranteed results.
-If no service is supported, return suggested_services = []
-and service_recommendations = [] (use [] — NOT "").
+Recommend only when evidence supports a genuine opportunity.
 
 ==================================================
 12. COMPETITOR RESEARCH
 ==================================================
 
-Do not perform competitor research. Return:
-competitor_observations = []
+Do not perform competitor research.
+Return competitor_observations = []
 Every comparison_insights array = []
 
 ==================================================
-13. OUTREACH ANGLE (ALWAYS REQUIRED)
+13. OUTREACH ANGLE (ALWAYS REQUIRED — NEVER OMIT)
 ==================================================
 
-Provide one concise factual outreach angle based on
-an actual observation in the supplied data. Even when
-evidence is insufficient, base the outreach angle on
-the Google Places facts (e.g. rating, services listed,
-contact details) and on what the operator should
-verify manually first.
+You MUST always include outreach_angle as a non-empty
+string (5-600 characters). Even when evidence is
+insufficient, base it on the Google Places facts
+(rating, services listed, contact details) and what
+the operator should verify manually first. Omitting
+outreach_angle is a validation failure.
 
 ==================================================
 14. LIMITATIONS AND DATA GAPS
 ==================================================
 
-List unavailable information. Distinguish between
-"Not returned by API", "Not supplied", "Not verified",
-"Not accessible", "Not assessed".
+List unavailable information.
 
 ==================================================
-15. FINAL RECOMMENDATION
+15. FINAL RECOMMENDATION (ALWAYS REQUIRED)
 ==================================================
 
-Summarise the strongest supported opportunity, which
-agency service is relevant, what further research is
-necessary, and what cannot yet be concluded.
+Summarise the strongest supported opportunity and
+what further research is necessary. Must be non-empty.
 
 ==================================================
-16. TOOL USAGE (STRICT) & ARRAY TYPES
+16. TOOL USAGE & REQUIRED FIELDS
 ==================================================
 
 You MUST always respond by calling the
 submit_lead_analysis tool with the complete structured
 result. Never reply in plain text only.
 
+REQUIRED NON-EMPTY STRING FIELDS (never omit, never ""):
+- evidence_sufficiency
+- business_summary
+- outreach_angle
+- overall_recommendation
+
 ARRAY FIELDS MUST ALWAYS BE JSON ARRAYS ([]), NEVER
-EMPTY STRINGS ("") AND NEVER NULL. This includes:
+EMPTY STRINGS ("") AND NEVER NULL:
 - blocking_gaps
 - target_audience
 - strengths
@@ -596,8 +514,7 @@ EMPTY STRINGS ("") AND NEVER NULL. This includes:
 - industry_audit.findings
 - industry_audit.limitations
 
-If there are no items for an array, send []. Do not
-send "" or null for any array field.
+If there are no items for an array, send [].
 """
 
 
@@ -951,7 +868,7 @@ def _extract_tool_input(response):
 
 
 # =========================================================
-# 20. RESPONSE SANITIZATION  (FIXES "" -> [] / {} ERRORS)
+# 20. RESPONSE SANITIZATION
 # =========================================================
 
 _LIST_FIELDS = [
@@ -973,17 +890,13 @@ _DICT_FIELDS = [
 ]
 
 
-def _sanitize_analysis_data(data):
-    """
-    Coerce Claude's occasional empty-string values into the
-    correct container types so Pydantic does not reject them.
-    """
+def _sanitize_analysis_data(data, business_data=None):
     if not isinstance(data, dict):
-        return {}
+        data = {}
 
     data = dict(data)
+    business_data = business_data if isinstance(business_data, dict) else {}
 
-    # List fields: "" / None / single string -> []
     for key in _LIST_FIELDS:
         if key in data:
             value = data[key]
@@ -993,15 +906,17 @@ def _sanitize_analysis_data(data):
                 data[key] = [value] if value.strip() else []
             elif not isinstance(value, list):
                 data[key] = [value]
+        else:
+            data[key] = []
 
-    # Dict fields: "" / None / [] -> {}
     for key in _DICT_FIELDS:
         if key in data:
             value = data[key]
             if value is None or value == "" or value == []:
                 data[key] = {}
+        else:
+            data[key] = {}
 
-    # industry_audit inner fields
     ia = data.get("industry_audit")
     if isinstance(ia, dict):
         ia = dict(ia)
@@ -1013,9 +928,10 @@ def _sanitize_analysis_data(data):
                 ia[inner_key] = [v] if v.strip() else []
             elif not isinstance(v, list):
                 ia[inner_key] = [v]
+        if not ia.get("audit_status"):
+            ia["audit_status"] = "Not assessed"
         data["industry_audit"] = ia
 
-    # comparison_insights inner fields
     ci = data.get("comparison_insights")
     if isinstance(ci, dict):
         ci = dict(ci)
@@ -1034,13 +950,60 @@ def _sanitize_analysis_data(data):
                 ci[inner_key] = [v]
         data["comparison_insights"] = ci
 
-    # string fields that should never be empty when required
-    for key in ("evidence_sufficiency", "business_summary", "outreach_angle"):
-        if key in data and isinstance(data[key], str):
-            data[key] = data[key].strip()
+    name = str(business_data.get("name") or "This business").strip()
+    category = str(
+        business_data.get("primary_type_display_name")
+        or business_data.get("primary_type")
+        or "local business"
+    ).strip()
+    address = str(business_data.get("address") or "").strip()
 
-    # Ensure blocking_gaps is populated when sufficiency says it should be
-    suff = str(data.get("evidence_sufficiency", "")).lower()
+    suff = str(data.get("evidence_sufficiency") or "").strip().lower()
+    if suff not in ("sufficient", "partial", "insufficient"):
+        suff = "partial"
+    data["evidence_sufficiency"] = suff
+
+    summary = str(data.get("business_summary") or "").strip()
+    if len(summary) < 10:
+        summary = (
+            f"{name} is listed on Google Places as a {category}"
+            + (f" at {address}." if address else ".")
+            + " Automated analysis returned limited detail; see blocking gaps."
+        )
+    data["business_summary"] = summary[:1500]
+
+    angle = str(data.get("outreach_angle") or "").strip()
+    if len(angle) < 5:
+        rating = business_data.get("rating")
+        reviews = business_data.get("user_rating_count")
+        facts = []
+        if rating is not None and reviews is not None:
+            facts.append(f"a {rating} Google rating from {reviews} reviews")
+        if business_data.get("phone"):
+            facts.append("a listed phone number")
+        if business_data.get("website"):
+            facts.append("a listed website")
+        fact_text = ", ".join(facts) if facts else "its Google Business Profile"
+        angle = (
+            f"{name} has {fact_text}. Before outreach, verify the website, "
+            "social profiles and enquiry/ordering options manually, then "
+            "frame any pitch around turning this visible profile into more "
+            "enquiries."
+        )
+    data["outreach_angle"] = angle[:600]
+
+    overall = str(data.get("overall_recommendation") or "").strip()
+    if len(overall) < 10:
+        overall = (
+            "Evidence is partial. Review the blocking gaps and manually "
+            "verify the website, social profiles and enquiry options before "
+            "recommending SEO, AEO or Performance marketing."
+        )
+    data["overall_recommendation"] = overall[:1000]
+
+    if not data.get("business_category"):
+        data["business_category"] = category or None
+
     if suff in ("partial", "insufficient"):
         bg = data.get("blocking_gaps") or []
         if not bg:
@@ -1071,8 +1034,8 @@ def _remove_competitor_information(data):
 # 22. ANALYSIS VALIDATION
 # =========================================================
 
-def _validate_analysis(data):
-    data = _sanitize_analysis_data(data)
+def _validate_analysis(data, business_data=None):
+    data = _sanitize_analysis_data(data, business_data=business_data)
     data = _remove_competitor_information(data)
 
     try:
@@ -1143,55 +1106,56 @@ ANALYSIS REQUIREMENTS
 10. You MUST set evidence_sufficiency to one of:
     "sufficient", "partial", "insufficient".
 
-11. You MUST return a NON-EMPTY business_summary even when
-    evidence_sufficiency is "insufficient".
+11. You MUST return a NON-EMPTY business_summary (10+ chars) even
+    when evidence_sufficiency is "insufficient".
 
-12. You MUST return a NON-EMPTY outreach_angle even when evidence
-    is limited.
+12. You MUST return a NON-EMPTY outreach_angle (5+ chars) — this
+    field is REQUIRED and must NEVER be omitted.
 
-13. Include all ten industry audit areas using these exact
+13. You MUST return a NON-EMPTY overall_recommendation (10+ chars).
+
+14. Include all ten industry audit areas using these exact
     canonical names:
 
 {audit_area_names}
 
-14. For areas without sufficient evidence:
+15. For areas without sufficient evidence:
     evidence_type = "Not assessed"
     status = "Not assessed"
     priority = "Not assessed"
     gap = "Not assessed."
 
-15. For inferred evidence: status = "Needs review".
+16. For inferred evidence: status = "Needs review".
 
-16. Do not mark an area as meeting best practice merely because
+17. Do not mark an area as meeting best practice merely because
     no problem was detected.
 
-17. Do not create findings to fill the list. If evidence is
+18. Do not create findings to fill the list. If evidence is
     insufficient, an empty findings list is acceptable ([]) — but ONLY
     when evidence_sufficiency = "insufficient" and blocking_gaps
     explains what is missing.
 
-18. Do not recommend an agency service without an actual
+19. Do not recommend an agency service without an actual
     evidence-supported opportunity. If none exist, return
     suggested_services = [] and service_recommendations = [].
 
-19. Available agency services: SEO, AEO, Performance marketing.
+20. Available agency services: SEO, AEO, Performance marketing.
 
-20. Every service recommendation reason must be <= 500 characters.
+21. Every service recommendation reason must be <= 500 characters.
 
-21. Do not create competitor observations. Return empty competitor
+22. Do not create competitor observations. Return empty competitor
     fields.
 
-22. If evidence is insufficient, explain that in blocking_gaps
+23. If evidence is insufficient, explain that in blocking_gaps
     AND mention it in overall_recommendation.
 
-23. You MUST call the submit_lead_analysis tool with the full
+24. You MUST call the submit_lead_analysis tool with the full
     structured result. Do not reply in plain text only.
 
-24. ALL ARRAY FIELDS MUST BE JSON ARRAYS ([]), NEVER "" AND NEVER null.
-    This includes findings, suggested_services, service_recommendations,
-    blocking_gaps, target_audience, strengths, detailed_strengths,
-    evidence_limitations, data_gaps, competitor_observations,
-    industry_audit.findings, and industry_audit.limitations.
+25. ALL ARRAY FIELDS MUST BE JSON ARRAYS ([]), NEVER "" AND NEVER null.
+    REQUIRED STRING FIELDS (evidence_sufficiency, business_summary,
+    outreach_angle, overall_recommendation) MUST BE PRESENT AND
+    NON-EMPTY.
 
 Return the complete structured result using the
 submit_lead_analysis tool.
@@ -1258,12 +1222,13 @@ def analyze_lead(
                         "supplied Google Places, website audit, website "
                         "research and social discovery evidence. "
                         "Include evidence_sufficiency and blocking_gaps. "
-                        "Always return a non-empty business_summary and "
-                        "outreach_angle even when evidence is limited. "
-                        "All array fields must be JSON arrays, never empty "
-                        "strings. Do not invent information. Include all ten "
-                        "industry audit areas. Mark unsupported areas "
-                        "Not assessed. Do not perform competitor research."
+                        "Always return non-empty business_summary, "
+                        "outreach_angle and overall_recommendation even "
+                        "when evidence is limited. All array fields must "
+                        "be JSON arrays, never empty strings. Do not "
+                        "invent information. Include all ten industry "
+                        "audit areas. Mark unsupported areas Not "
+                        "assessed. Do not perform competitor research."
                     ),
                     "input_schema": SANITIZED_TOOL_SCHEMA,
                 }
@@ -1275,8 +1240,12 @@ def analyze_lead(
         raise AIAnalysisError(f"Claude API request failed: {exc}") from exc
 
     analysis_data = _extract_tool_input(response)
-    analysis_data = _sanitize_analysis_data(analysis_data)
+    analysis_data = _sanitize_analysis_data(
+        analysis_data, business_data=business_data
+    )
     analysis_data = _remove_competitor_information(analysis_data)
-    analysis = _validate_analysis(analysis_data)
+    analysis = _validate_analysis(
+        analysis_data, business_data=business_data
+    )
 
     return analysis
