@@ -4,3 +4,9 @@ requests>=2.32.0
 beautifulsoup4>=4.12.3
 pydantic>=2.9.0
 python-dotenv>=1.0.1
+
+
+
+
+# cd "C:\Users\anlia\Downloads\PROJECTS\INTERN DM\agency-lead-intelligence11\agency-lead-intelligence"
+# streamlit run app.py
