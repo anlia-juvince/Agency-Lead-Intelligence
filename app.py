@@ -622,7 +622,7 @@ st.markdown(
         line-height: 1.6;
     }
 
-    /* ---------- WRAPPED HTML TABLES (readable in browser) ---------- */
+    /* ---------- WRAPPED HTML TABLES ---------- */
     .wrap-table {
         width: 100%;
         overflow-x: auto;
@@ -680,20 +680,15 @@ st.markdown(
 
 
 # =========================================================
-# 5B. WRAPPED HTML TABLE RENDERER  (replaces st.dataframe)
+# 5B. WRAPPED HTML TABLE RENDERER
 # =========================================================
 
 def render_table(rows, columns=None, compact=False, max_col_chars=None):
-    """
-    Render a list of dicts (or list of lists) as a wrapped HTML table.
-    Long text wraps inside the cell instead of being truncated.
-    """
     rows = safe_list(rows)
     if not rows:
         st.info("No data available for this table.")
         return
 
-    # Detect structure
     first = rows[0]
     is_dict = isinstance(first, dict)
 
@@ -712,7 +707,6 @@ def render_table(rows, columns=None, compact=False, max_col_chars=None):
                 cells.append(f"<td>{val}</td>")
             body_rows.append(f"<tr>{''.join(cells)}</tr>")
     else:
-        # list of lists — headers supplied separately
         header_html = "".join(f"<th>{escape_html(str(c))}</th>" for c in (columns or []))
         body_rows = []
         for row in rows:
@@ -861,7 +855,6 @@ def show_business_overview(business):
     business = safe_dict(business)
     st.markdown("### Business Overview")
     st.caption("Single-business listing information collected from Google Places.")
-
     rows = build_business_overview_rows(business)
     render_table(rows, columns=["Listing Attribute", "Business Information"])
 
@@ -1045,14 +1038,8 @@ def show_industry_audit(analysis):
     render_table(
         table_rows,
         columns=[
-            "Audit Area",
-            "Industry Best Practice",
-            "Assessment",
-            "Actual Status",
-            "Evidence",
-            "Gap",
-            "Priority",
-            "Recommendation",
+            "Audit Area", "Industry Best Practice", "Assessment",
+            "Actual Status", "Evidence", "Gap", "Priority", "Recommendation",
         ],
         compact=True,
     )
@@ -1795,21 +1782,32 @@ def show_analysis_step(active):
 
 
 # =========================================================
-# 16. BUSINESS DISCOVERY
+# 16. BUSINESS DISCOVERY  (TWO INPUTS: BUSINESS + CITY)
 # =========================================================
 
 def show_discover_page():
     st.markdown('<p class="section-title">Search Businesses</p>', unsafe_allow_html=True)
     st.markdown(
-        '<p class="section-sub">Search for businesses by name, industry, '
-        'category, city, PIN code, address or keywords.</p>',
+        '<p class="section-sub">Enter a business type or name and a city/locality '
+        'to discover matching businesses from Google Places.</p>',
         unsafe_allow_html=True,
     )
 
     with st.form("business_discovery_form"):
-        query = st.text_input(
-            "What business are you looking for?"
-        )
+        col1, col2 = st.columns(2)
+
+        with col1:
+            business_input = st.text_input(
+                "Business type or name",
+                placeholder="e.g. Cake shop, Gym, Restaurant",
+            )
+
+        with col2:
+            city_input = st.text_input(
+                "City / Locality",
+                placeholder="e.g. Kuttiady, Koramangala Bengaluru",
+            )
+
         max_results = st.slider(
             "Maximum number of businesses",
             min_value=1,
@@ -1822,29 +1820,39 @@ def show_discover_page():
         )
 
     if submitted:
-        if not query.strip():
-            st.error("Please enter a business search query.")
+        business_clean = business_input.strip()
+        city_clean = city_input.strip()
+
+        if not business_clean and not city_clean:
+            st.error("Please enter both a business type/name and a city/locality.")
+        elif not business_clean:
+            st.error("Please enter a business type or name.")
+        elif not city_clean:
+            st.error("Please enter a city or locality.")
         elif not GOOGLE_MAPS_API_KEY:
             st.error("Google Maps API key is missing.")
         else:
+            combined_query = f"{business_clean} in {city_clean}"
             try:
-                with st.spinner("Discovering businesses from Google Places..."):
+                with st.spinner(f"Discovering '{combined_query}' from Google Places..."):
                     businesses = search_businesses(
-                        GOOGLE_MAPS_API_KEY, query.strip(), max_results
+                        GOOGLE_MAPS_API_KEY,
+                        combined_query,
+                        max_results,
                     )
                 results = [to_dict(business) for business in businesses]
                 results = [business for business in results if business]
                 st.session_state["business_results"] = results
-                st.session_state["last_search_query"] = query.strip()
+                st.session_state["last_search_query"] = combined_query
                 clear_active_result()
                 try:
-                    record_discoveries(results, query.strip())
+                    record_discoveries(results, combined_query)
                 except Exception as exc:
                     st.warning(f"Search history could not be saved: {exc}")
                 if not results:
                     st.info(
                         "No matching businesses were returned. "
-                        "Try a different search query."
+                        "Try a different business type or locality."
                     )
             except PlacesAPIError as exc:
                 st.error(str(exc))
@@ -2067,10 +2075,6 @@ st.markdown(
     <div class="hero">
         <div class="hero-eyebrow">AI-Powered Agency · Lead Intelligence</div>
         <h1>Agency Lead Intelligence</h1>
-        <p>
-            Discover real businesses, analyse their digital presence,
-            identify marketing opportunities and qualify potential leads.
-        </p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -2096,13 +2100,6 @@ else:
 st.markdown(
     """
     <div class="app-footer">
-        <div><strong>Agency Lead Intelligence</strong> · AI-powered business research
-        and digital growth opportunity discovery.</div>
-        <div style="margin-top:6px;">
-            Findings depend on the information returned by Google Places and the
-            public sources successfully inspected. Unknown, unavailable or unverified
-            information is not a confirmed business problem.
-        </div>
     </div>
     """,
     unsafe_allow_html=True,
