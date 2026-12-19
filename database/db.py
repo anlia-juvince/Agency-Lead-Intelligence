@@ -10,7 +10,15 @@ from supabase import create_client, Client
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=True)
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+# Normalize SUPABASE_URL so accidental /rest/v1 or trailing slash
+# cannot cause PGRST125 (Invalid path specified in request URL).
+SUPABASE_URL = (
+    os.getenv("SUPABASE_URL", "")
+    .strip()
+    .rstrip("/")
+    .removesuffix("/rest/v1")
+    .rstrip("/")
+)
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
 
 _client: Client | None = None
