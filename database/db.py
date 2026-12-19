@@ -1,44 +1,30 @@
 import json
-import sqlite3
-
+import os
 from collections.abc import Mapping
-from pathlib import Path
 from datetime import datetime, timezone
-from contextlib import contextmanager
+from pathlib import Path
+
+from dotenv import load_dotenv
+from supabase import create_client, Client
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env", override=True)
+
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
+
+_client: Client | None = None
 
 
-DB_PATH = Path(__file__).resolve().parent / "leads.sqlite3"
-
-
-# =========================================================
-# DATABASE CONNECTION
-# =========================================================
-
-@contextmanager
-def get_connection():
-    """Create and safely close a SQLite connection."""
-
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-    connection = sqlite3.connect(
-        DB_PATH,
-        timeout=30,
-    )
-
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA busy_timeout = 30000")
-    connection.execute("PRAGMA foreign_keys = ON")
-
-    try:
-        yield connection
-        connection.commit()
-
-    except Exception:
-        connection.rollback()
-        raise
-
-    finally:
-        connection.close()
+def _get_client() -> Client:
+    global _client
+    if _client is None:
+        if not SUPABASE_URL or not SUPABASE_KEY:
+            raise RuntimeError(
+                "SUPABASE_URL and SUPABASE_KEY must be set in environment."
+            )
+        _client = create_client(SUPABASE_URL, SUPABASE_KEY)
+    return _client
 
 
 # =========================================================
@@ -47,76 +33,30 @@ def get_connection():
 
 def _prepare_json(data):
     """Convert supported objects into JSON-compatible values."""
-
     if hasattr(data, "model_dump"):
         data = data.model_dump(mode="json")
-
     elif hasattr(data, "dict") and callable(data.dict):
         data = data.dict()
 
     if isinstance(data, Mapping):
-        return {
-            str(key): _prepare_json(value)
-            for key, value in data.items()
-        }
-
+        return {str(key): _prepare_json(value) for key, value in data.items()}
     if isinstance(data, (list, tuple)):
-        return [
-            _prepare_json(item)
-            for item in data
-        ]
-
+        return [_prepare_json(item) for item in data]
     if isinstance(data, (str, int, float, bool)) or data is None:
         return data
-
     return str(data)
-
-
-def _serialize(data) -> str:
-    """Convert dictionaries, lists and Pydantic models into JSON."""
-
-    return json.dumps(
-        _prepare_json(data if data is not None else {}),
-        ensure_ascii=False,
-        default=str,
-        allow_nan=False,
-    )
-
-
-def _deserialize(data, default=None):
-    """Safely convert stored JSON into Python data."""
-
-    if default is None:
-        default = {}
-
-    if data is None or data == "":
-        return default
-
-    try:
-        result = json.loads(data)
-
-        if result is None:
-            return default
-
-        return result
-
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return default
 
 
 def _normalize_data(data, field_name):
     """Accept dictionaries and Pydantic v1/v2 models."""
-
     if isinstance(data, Mapping):
         return dict(data)
 
     if hasattr(data, "model_dump"):
         try:
             result = data.model_dump(mode="json")
-
             if isinstance(result, dict):
                 return result
-
         except Exception as exc:
             raise ValueError(
                 f"Could not serialize {field_name}: {exc}"
@@ -125,10 +65,8 @@ def _normalize_data(data, field_name):
     if hasattr(data, "dict") and callable(data.dict):
         try:
             result = data.dict()
-
             if isinstance(result, dict):
                 return result
-
         except Exception as exc:
             raise ValueError(
                 f"Could not serialize {field_name}: {exc}"
@@ -143,49 +81,32 @@ def _normalize_data(data, field_name):
 
 
 def _get_timestamp():
-    """Return a timezone-aware UTC timestamp."""
-
     return datetime.now(timezone.utc).isoformat()
 
 
 def _safe_limit(limit, default=100):
-    """Keep database query limits within a safe range."""
-
     try:
         return max(1, min(int(limit), 1000))
-
     except (TypeError, ValueError):
         return default
 
 
 def _safe_id(value):
-    """Validate a database ID."""
-
     try:
         value = int(value)
-
         if value <= 0:
             return None
-
         return value
-
     except (TypeError, ValueError):
         return None
 
 
 def _restore_business_data(result):
-    """
-    Restore missing business information from database columns.
-
-    Older saved records may contain empty or incomplete business JSON.
-    The database columns provide fallback values.
-    """
-
+    """Restore missing business fields from top-level columns."""
     if not isinstance(result, dict):
         return result
 
     business = result.get("business")
-
     if not isinstance(business, dict):
         business = {}
 
@@ -199,51 +120,41 @@ def _restore_business_data(result):
     }
 
     for key, value in fallback_fields.items():
-
         if business.get(key) in (None, "") and value is not None:
             business[key] = value
 
     result["business"] = business
-
     return result
 
 
-# =========================================================
-# DATABASE MIGRATIONS
-# =========================================================
+def _normalize_row(row):
+    """Rename *_json columns to plain names for app.py compatibility."""
+    if not isinstance(row, dict):
+        return {}
 
-def _add_missing_columns(conn, table, columns):
-    """Add missing columns without deleting existing data."""
+    item = dict(row)
+    json_fields = [
+        "business_json",
+        "audit_json",
+        "analysis_json",
+        "scores_json",
+        "social_json",
+        "competitor_json",
+        "website_research_json",
+    ]
 
-    existing = {
-        row["name"]
-        for row in conn.execute(
-            f"PRAGMA table_info({table})"
-        ).fetchall()
-    }
+    for key in json_fields:
+        if key in item:
+            value = item.pop(key)
+            if isinstance(value, str):
+                try:
+                    item[key.replace("_json", "")] = json.loads(value)
+                except Exception:
+                    item[key.replace("_json", "")] = {}
+            else:
+                item[key.replace("_json", "")] = value or {}
 
-    for column_name, definition in columns.items():
-
-        if column_name not in existing:
-            conn.execute(
-                f"ALTER TABLE {table} "
-                f"ADD COLUMN {column_name} {definition}"
-            )
-
-
-def _ensure_discovery_table(conn):
-    """Create the discovered-businesses table if necessary."""
-
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS discovered_businesses (
-            place_id TEXT PRIMARY KEY,
-            business_name TEXT,
-            address TEXT,
-            last_query TEXT,
-            first_seen_at TEXT NOT NULL,
-            last_seen_at TEXT NOT NULL
-        )
-    """)
+    return _restore_business_data(item)
 
 
 # =========================================================
@@ -251,138 +162,12 @@ def _ensure_discovery_table(conn):
 # =========================================================
 
 def init_db():
-    """Create tables and safely migrate older databases."""
-
-    with get_connection() as conn:
-
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS leads (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                place_id TEXT UNIQUE,
-                business_name TEXT NOT NULL,
-                address TEXT,
-                website TEXT,
-                rating REAL,
-                user_rating_count INTEGER,
-
-                business_json TEXT NOT NULL DEFAULT '{}',
-                audit_json TEXT NOT NULL DEFAULT '{}',
-                analysis_json TEXT NOT NULL DEFAULT '{}',
-                scores_json TEXT NOT NULL DEFAULT '{}',
-
-                social_json TEXT NOT NULL DEFAULT '{}',
-                competitor_json TEXT NOT NULL DEFAULT '{}',
-                website_research_json TEXT NOT NULL DEFAULT '{}',
-
-                created_at TEXT NOT NULL,
-                last_analyzed_at TEXT
-            )
-        """)
-
-        _add_missing_columns(
-            conn,
-            "leads",
-            {
-                "place_id": "TEXT",
-                "business_name": "TEXT",
-                "address": "TEXT",
-                "website": "TEXT",
-                "rating": "REAL",
-                "user_rating_count": "INTEGER",
-                "business_json": "TEXT NOT NULL DEFAULT '{}'",
-                "audit_json": "TEXT NOT NULL DEFAULT '{}'",
-                "analysis_json": "TEXT NOT NULL DEFAULT '{}'",
-                "scores_json": "TEXT NOT NULL DEFAULT '{}'",
-                "social_json": "TEXT NOT NULL DEFAULT '{}'",
-                "competitor_json": "TEXT NOT NULL DEFAULT '{}'",
-                "website_research_json": "TEXT NOT NULL DEFAULT '{}'",
-                "created_at": "TEXT",
-                "last_analyzed_at": "TEXT",
-            },
-        )
-
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS research_runs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                lead_id INTEGER NOT NULL,
-
-                business_json TEXT NOT NULL DEFAULT '{}',
-                audit_json TEXT NOT NULL DEFAULT '{}',
-                analysis_json TEXT NOT NULL DEFAULT '{}',
-                scores_json TEXT NOT NULL DEFAULT '{}',
-
-                social_json TEXT NOT NULL DEFAULT '{}',
-                competitor_json TEXT NOT NULL DEFAULT '{}',
-                website_research_json TEXT NOT NULL DEFAULT '{}',
-
-                search_query TEXT NOT NULL DEFAULT '',
-                researched_at TEXT NOT NULL,
-
-                FOREIGN KEY (lead_id)
-                    REFERENCES leads(id)
-                    ON DELETE CASCADE
-            )
-        """)
-
-        _add_missing_columns(
-            conn,
-            "research_runs",
-            {
-                "social_json": "TEXT NOT NULL DEFAULT '{}'",
-                "competitor_json": "TEXT NOT NULL DEFAULT '{}'",
-                "website_research_json": "TEXT NOT NULL DEFAULT '{}'",
-                "search_query": "TEXT NOT NULL DEFAULT ''",
-            },
-        )
-
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS search_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                search_query TEXT NOT NULL,
-                result_count INTEGER DEFAULT 0,
-                searched_at TEXT NOT NULL
-            )
-        """)
-
-        _ensure_discovery_table(conn)
-
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_research_lead
-            ON research_runs(lead_id)
-        """)
-
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_research_date
-            ON research_runs(researched_at)
-        """)
-
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_search_date
-            ON search_history(searched_at)
-        """)
-
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_leads_analysis_date
-            ON leads(last_analyzed_at)
-        """)
-
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_leads_place_id
-            ON leads(place_id)
-        """)
-
-        # Repair missing creation timestamps in older records.
-        timestamp = _get_timestamp()
-
-        conn.execute("""
-            UPDATE leads
-            SET created_at = ?
-            WHERE created_at IS NULL OR created_at = ''
-        """, (timestamp,))
+    """No-op: Supabase tables are created via SQL Editor."""
+    _ = _get_client()
 
 
 # =========================================================
-# SAVE LEAD
+# SAVE LEAD (UPSERT: insert if new, update if exists)
 # =========================================================
 
 def save_lead(
@@ -395,406 +180,183 @@ def save_lead(
     search_query: str = "",
     website_research: dict | None = None,
 ) -> int:
-    """
-    Save or update a business and preserve every research run.
 
-    Latest analysis is stored in leads.
-    Individual analysis runs are stored in research_runs.
-    """
-
-    business = _normalize_data(
-        business,
-        "Business information",
-    )
-
-    audit = _normalize_data(
-        audit,
-        "Website audit information",
-    )
-
-    analysis = _normalize_data(
-        analysis,
-        "AI analysis",
-    )
-
-    scores = _normalize_data(
-        scores,
-        "Lead scores",
-    )
-
-    social = _normalize_data(
-        social,
-        "Social discovery information",
-    )
-
-    website_research = _normalize_data(
-        website_research,
-        "Website research information",
-    )
+    business = _normalize_data(business, "Business information")
+    audit = _normalize_data(audit, "Website audit information")
+    analysis = _normalize_data(analysis, "AI analysis")
+    scores = _normalize_data(scores, "Lead scores")
+    social = _normalize_data(social, "Social discovery information")
+    website_research = _normalize_data(website_research, "Website research information")
 
     if competitor_data is None:
         competitor_data = {}
-
     if not isinstance(competitor_data, (dict, list)):
-        competitor_data = _normalize_data(
-            competitor_data,
-            "Competitor information",
-        )
+        competitor_data = _normalize_data(competitor_data, "Competitor information")
 
     place_id = business.get("place_id")
     business_name = business.get("name")
 
     if not isinstance(place_id, str) or not place_id.strip():
-        raise ValueError(
-            "Business Place ID is required to save a lead."
-        )
-
+        raise ValueError("Business Place ID is required to save a lead.")
     if not isinstance(business_name, str) or not business_name.strip():
-        raise ValueError(
-            "Business name is required."
-        )
+        raise ValueError("Business name is required.")
 
     search_query = str(search_query or "").strip()
-
     timestamp = _get_timestamp()
 
-    business_json = _serialize(business)
-    audit_json = _serialize(audit)
-    analysis_json = _serialize(analysis)
-    scores_json = _serialize(scores)
-    social_json = _serialize(social)
-    competitor_json = _serialize(competitor_data)
-    website_research_json = _serialize(website_research)
+    business_j = _prepare_json(business)
+    audit_j = _prepare_json(audit)
+    analysis_j = _prepare_json(analysis)
+    scores_j = _prepare_json(scores)
+    social_j = _prepare_json(social)
+    competitor_j = _prepare_json(competitor_data)
+    website_research_j = _prepare_json(website_research)
 
-    with get_connection() as conn:
+    client = _get_client()
 
-        conn.execute("""
-            INSERT INTO leads (
-                place_id,
-                business_name,
-                address,
-                website,
-                rating,
-                user_rating_count,
+    row_payload = {
+        "place_id": place_id.strip(),
+        "business_name": business_name.strip(),
+        "address": business.get("address"),
+        "website": business.get("website"),
+        "rating": business.get("rating"),
+        "user_rating_count": business.get("user_rating_count"),
+        "business_json": business_j,
+        "audit_json": audit_j,
+        "analysis_json": analysis_j,
+        "scores_json": scores_j,
+        "social_json": social_j,
+        "competitor_json": competitor_j,
+        "website_research_json": website_research_j,
+        "last_analyzed_at": timestamp,
+    }
 
-                business_json,
-                audit_json,
-                analysis_json,
-                scores_json,
+    # UPSERT on place_id: add if not present, update if already present
+    result = (
+        client.table("leads")
+        .upsert(row_payload, on_conflict="place_id")
+        .execute()
+    )
 
-                social_json,
-                competitor_json,
-                website_research_json,
+    if not result.data:
+        raise RuntimeError("Could not save lead to Supabase.")
 
-                created_at,
-                last_analyzed_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    lead_row = (
+        client.table("leads")
+        .select("id")
+        .eq("place_id", place_id.strip())
+        .single()
+        .execute()
+    )
 
-            ON CONFLICT(place_id) DO UPDATE SET
+    if not lead_row.data:
+        raise RuntimeError("Could not retrieve saved lead id.")
 
-                business_name = excluded.business_name,
-                address = excluded.address,
-                website = excluded.website,
-                rating = excluded.rating,
-                user_rating_count = excluded.user_rating_count,
+    lead_id = int(lead_row.data["id"])
 
-                business_json = excluded.business_json,
-                audit_json = excluded.audit_json,
-                analysis_json = excluded.analysis_json,
-                scores_json = excluded.scores_json,
+    # Append a new research run for history
+    run_payload = {
+        "lead_id": lead_id,
+        "business_json": business_j,
+        "audit_json": audit_j,
+        "analysis_json": analysis_j,
+        "scores_json": scores_j,
+        "social_json": social_j,
+        "competitor_json": competitor_j,
+        "website_research_json": website_research_j,
+        "search_query": search_query,
+        "researched_at": timestamp,
+    }
+    client.table("research_runs").insert(run_payload).execute()
 
-                social_json = excluded.social_json,
-                competitor_json = excluded.competitor_json,
-                website_research_json = excluded.website_research_json,
-
-                last_analyzed_at = excluded.last_analyzed_at
-
-        """, (
-            place_id.strip(),
-            business_name.strip(),
-            business.get("address"),
-            business.get("website"),
-            business.get("rating"),
-            business.get("user_rating_count"),
-
-            business_json,
-            audit_json,
-            analysis_json,
-            scores_json,
-
-            social_json,
-            competitor_json,
-            website_research_json,
-
-            timestamp,
-            timestamp,
-        ))
-
-        row = conn.execute(
-            "SELECT id FROM leads WHERE place_id = ?",
-            (place_id.strip(),),
-        ).fetchone()
-
-        if row is None:
-            raise RuntimeError(
-                "Could not retrieve the saved lead."
-            )
-
-        lead_id = int(row["id"])
-
-        conn.execute("""
-            INSERT INTO research_runs (
-                lead_id,
-
-                business_json,
-                audit_json,
-                analysis_json,
-                scores_json,
-
-                social_json,
-                competitor_json,
-                website_research_json,
-
-                search_query,
-                researched_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            lead_id,
-
-            business_json,
-            audit_json,
-            analysis_json,
-            scores_json,
-
-            social_json,
-            competitor_json,
-            website_research_json,
-
-            search_query,
-            timestamp,
-        ))
-
-        return lead_id
+    return lead_id
 
 
 # =========================================================
 # SAVE SEARCH HISTORY
 # =========================================================
 
-def save_search_history(
-    search_query: str,
-    result_count: int = 0,
-) -> int:
-    """Save one business discovery search."""
-
-    if (
-        not isinstance(search_query, str)
-        or not search_query.strip()
-    ):
-        raise ValueError(
-            "Search query cannot be empty."
-        )
+def save_search_history(search_query: str, result_count: int = 0) -> int:
+    if not isinstance(search_query, str) or not search_query.strip():
+        raise ValueError("Search query cannot be empty.")
 
     try:
         result_count = max(0, int(result_count))
-
     except (TypeError, ValueError):
         result_count = 0
 
-    with get_connection() as conn:
+    client = _get_client()
+    res = (
+        client.table("search_history")
+        .insert({
+            "search_query": search_query.strip(),
+            "result_count": result_count,
+            "searched_at": _get_timestamp(),
+        })
+        .execute()
+    )
+    return int(res.data[0]["id"]) if res.data else 0
 
-        cursor = conn.execute("""
-            INSERT INTO search_history (
-                search_query,
-                result_count,
-                searched_at
-            )
-            VALUES (?, ?, ?)
-        """, (
-            search_query.strip(),
-            result_count,
-            _get_timestamp(),
-        ))
-
-        return int(cursor.lastrowid)
-
-
-# =========================================================
-# LIST SEARCH HISTORY
-# =========================================================
 
 def list_search_history(limit: int = 50) -> list[dict]:
-    """Return recent business searches."""
-
     limit = _safe_limit(limit, 50)
-
-    with get_connection() as conn:
-
-        rows = conn.execute("""
-            SELECT
-                id,
-                search_query,
-                result_count,
-                searched_at
-            FROM search_history
-            ORDER BY searched_at DESC, id DESC
-            LIMIT ?
-        """, (limit,)).fetchall()
-
-        return [dict(row) for row in rows]
+    client = _get_client()
+    res = (
+        client.table("search_history")
+        .select("*")
+        .order("searched_at", desc=True)
+        .order("id", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    return res.data or []
 
 
 # =========================================================
-# LIST SAVED LEADS  (UPDATED: includes all JSON blobs)
+# LIST SAVED LEADS
 # =========================================================
 
 def list_leads(limit: int = 100) -> list[dict]:
-    """
-    Return saved businesses with ALL research JSON blobs
-    (business, audit, analysis, scores, social, competitor,
-    website_research) so that reopening a saved lead shows
-    the full analysis instead of 'no saved AI analysis'.
-    """
-
     limit = _safe_limit(limit)
-
-    with get_connection() as conn:
-
-        rows = conn.execute("""
-            SELECT
-                id,
-                place_id,
-                business_name,
-                address,
-                website,
-                rating,
-                user_rating_count,
-
-                business_json,
-                audit_json,
-                analysis_json,
-                scores_json,
-                social_json,
-                competitor_json,
-                website_research_json,
-
-                created_at,
-                last_analyzed_at
-            FROM leads
-            ORDER BY
-                COALESCE(last_analyzed_at, created_at) DESC,
-                id DESC
-            LIMIT ?
-        """, (limit,)).fetchall()
-
-        results = []
-
-        json_fields = [
-            "business_json",
-            "audit_json",
-            "analysis_json",
-            "scores_json",
-            "social_json",
-            "competitor_json",
-            "website_research_json",
-        ]
-
-        for row in rows:
-            item = dict(row)
-
-            for key in json_fields:
-                value = item.pop(key, None)
-                item[key.replace("_json", "")] = _deserialize(value)
-
-            results.append(_restore_business_data(item))
-
-        return results
+    client = _get_client()
+    res = (
+        client.table("leads")
+        .select("*")
+        .order("last_analyzed_at", desc=True)
+        .order("id", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    return [_normalize_row(r) for r in (res.data or [])]
 
 
 # =========================================================
-# SEARCH SAVED LEADS  (UPDATED: includes all JSON blobs)
+# SEARCH SAVED LEADS
 # =========================================================
 
-def search_saved_leads(
-    query: str,
-    limit: int = 100,
-) -> list[dict]:
-    """
-    Search saved businesses by name, address, website or Place ID.
-    Returns the full JSON blobs so the sidebar can reopen any
-    matching lead with its complete analysis.
-    """
-
+def search_saved_leads(query: str, limit: int = 100) -> list[dict]:
     if not isinstance(query, str) or not query.strip():
         return []
 
-    search_term = f"%{query.strip()}%"
+    q = query.strip()
     limit = _safe_limit(limit)
+    client = _get_client()
 
-    with get_connection() as conn:
-
-        rows = conn.execute("""
-            SELECT
-                id,
-                place_id,
-                business_name,
-                address,
-                website,
-                rating,
-                user_rating_count,
-
-                business_json,
-                audit_json,
-                analysis_json,
-                scores_json,
-                social_json,
-                competitor_json,
-                website_research_json,
-
-                created_at,
-                last_analyzed_at
-            FROM leads
-            WHERE
-                business_name LIKE ?
-                OR address LIKE ?
-                OR website LIKE ?
-                OR place_id LIKE ?
-            ORDER BY
-                COALESCE(last_analyzed_at, created_at) DESC,
-                id DESC
-            LIMIT ?
-        """, (
-            search_term,
-            search_term,
-            search_term,
-            search_term,
-            limit,
-        )).fetchall()
-
-        results = []
-
-        json_fields = [
-            "business_json",
-            "audit_json",
-            "analysis_json",
-            "scores_json",
-            "social_json",
-            "competitor_json",
-            "website_research_json",
-        ]
-
-        for row in rows:
-            item = dict(row)
-
-            for key in json_fields:
-                value = item.pop(key, None)
-                item[key.replace("_json", "")] = _deserialize(value)
-
-            results.append(_restore_business_data(item))
-
-        return results
+    res = (
+        client.table("leads")
+        .select("*")
+        .or_(
+            f"business_name.ilike.%{q}%,"
+            f"address.ilike.%{q}%,"
+            f"website.ilike.%{q}%,"
+            f"place_id.ilike.%{q}%"
+        )
+        .order("last_analyzed_at", desc=True)
+        .order("id", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    return [_normalize_row(r) for r in (res.data or [])]
 
 
 # =========================================================
@@ -802,106 +364,44 @@ def search_saved_leads(
 # =========================================================
 
 def get_lead(lead_id: int) -> dict | None:
-    """Retrieve the latest saved research for a business."""
-
     lead_id = _safe_id(lead_id)
-
     if lead_id is None:
         return None
 
-    with get_connection() as conn:
-
-        row = conn.execute(
-            "SELECT * FROM leads WHERE id = ?",
-            (lead_id,),
-        ).fetchone()
-
-        if row is None:
-            return None
-
-        result = dict(row)
-
-        json_fields = [
-            "business_json",
-            "audit_json",
-            "analysis_json",
-            "scores_json",
-            "social_json",
-            "competitor_json",
-            "website_research_json",
-        ]
-
-        for key in json_fields:
-            value = result.pop(key, None)
-            result[key.replace("_json", "")] = _deserialize(value)
-
-        return _restore_business_data(result)
+    client = _get_client()
+    res = (
+        client.table("leads")
+        .select("*")
+        .eq("id", lead_id)
+        .single()
+        .execute()
+    )
+    if not res.data:
+        return None
+    return _normalize_row(res.data)
 
 
 # =========================================================
 # GET RESEARCH HISTORY FOR A BUSINESS
 # =========================================================
 
-def get_lead_history(
-    lead_id: int,
-    limit: int = 50,
-) -> list[dict]:
-    """Retrieve previous research runs for a business."""
-
+def get_lead_history(lead_id: int, limit: int = 50) -> list[dict]:
     lead_id = _safe_id(lead_id)
-
     if lead_id is None:
         return []
 
     limit = _safe_limit(limit, 50)
-
-    with get_connection() as conn:
-
-        rows = conn.execute("""
-            SELECT
-                research_runs.*,
-                leads.business_name,
-                leads.place_id,
-                leads.address,
-                leads.website,
-                leads.rating,
-                leads.user_rating_count
-            FROM research_runs
-
-            JOIN leads
-                ON research_runs.lead_id = leads.id
-
-            WHERE research_runs.lead_id = ?
-
-            ORDER BY researched_at DESC, research_runs.id DESC
-            LIMIT ?
-        """, (
-            lead_id,
-            limit,
-        )).fetchall()
-
-        results = []
-
-        json_fields = [
-            "business_json",
-            "audit_json",
-            "analysis_json",
-            "scores_json",
-            "social_json",
-            "competitor_json",
-            "website_research_json",
-        ]
-
-        for row in rows:
-            item = dict(row)
-
-            for key in json_fields:
-                value = item.pop(key, None)
-                item[key.replace("_json", "")] = _deserialize(value)
-
-            results.append(_restore_business_data(item))
-
-        return results
+    client = _get_client()
+    res = (
+        client.table("research_runs")
+        .select("*")
+        .eq("lead_id", lead_id)
+        .order("researched_at", desc=True)
+        .order("id", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    return [_normalize_row(r) for r in (res.data or [])]
 
 
 # =========================================================
@@ -909,33 +409,17 @@ def get_lead_history(
 # =========================================================
 
 def list_research_runs(limit: int = 100) -> list[dict]:
-    """Return a summary of recent research activity."""
-
     limit = _safe_limit(limit)
-
-    with get_connection() as conn:
-
-        rows = conn.execute("""
-            SELECT
-                research_runs.id,
-                research_runs.lead_id,
-                leads.business_name,
-                leads.address,
-                research_runs.search_query,
-                research_runs.researched_at
-            FROM research_runs
-
-            JOIN leads
-                ON research_runs.lead_id = leads.id
-
-            ORDER BY
-                research_runs.researched_at DESC,
-                research_runs.id DESC
-
-            LIMIT ?
-        """, (limit,)).fetchall()
-
-        return [dict(row) for row in rows]
+    client = _get_client()
+    res = (
+        client.table("research_runs")
+        .select("id, lead_id, search_query, researched_at")
+        .order("researched_at", desc=True)
+        .order("id", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    return res.data or []
 
 
 # =========================================================
@@ -943,49 +427,31 @@ def list_research_runs(limit: int = 100) -> list[dict]:
 # =========================================================
 
 def delete_lead(lead_id: int) -> bool:
-    """Delete a saved business and its research history."""
-
     lead_id = _safe_id(lead_id)
-
     if lead_id is None:
         return False
 
-    with get_connection() as conn:
-
-        cursor = conn.execute(
-            "DELETE FROM leads WHERE id = ?",
-            (lead_id,),
-        )
-
-        return cursor.rowcount > 0
+    client = _get_client()
+    res = client.table("leads").delete().eq("id", lead_id).execute()
+    return bool(res.data)
 
 
 # =========================================================
 # RECORD DISCOVERED BUSINESSES
 # =========================================================
 
-def record_discoveries(
-    businesses,
-    search_query: str = "",
-) -> int:
-    """Record businesses returned by a discovery search."""
-
+def record_discoveries(businesses, search_query: str = "") -> int:
     timestamp = _get_timestamp()
     search_query = str(search_query or "").strip()
-
     items = []
 
     for business in businesses or []:
         try:
-            business = _normalize_data(
-                business,
-                "Business",
-            )
+            business = _normalize_data(business, "Business")
         except ValueError:
             continue
 
         place_id = business.get("place_id")
-
         if not isinstance(place_id, str) or not place_id.strip():
             continue
 
@@ -995,56 +461,30 @@ def record_discoveries(
             business.get("address"),
         ))
 
-    unique_items = {
-        item[0]: item
-        for item in items
-    }
-
+    unique_items = {item[0]: item for item in items}
     items = list(unique_items.values())
 
-    with get_connection() as conn:
+    client = _get_client()
 
-        _ensure_discovery_table(conn)
+    if search_query:
+        client.table("search_history").insert({
+            "search_query": search_query,
+            "result_count": len(items),
+            "searched_at": timestamp,
+        }).execute()
 
-        if search_query:
-            conn.execute("""
-                INSERT INTO search_history (
-                    search_query,
-                    result_count,
-                    searched_at
-                )
-                VALUES (?, ?, ?)
-            """, (
-                search_query,
-                len(items),
-                timestamp,
-            ))
-
-        for place_id, name, address in items:
-            conn.execute("""
-                INSERT INTO discovered_businesses (
-                    place_id,
-                    business_name,
-                    address,
-                    last_query,
-                    first_seen_at,
-                    last_seen_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-
-                ON CONFLICT(place_id) DO UPDATE SET
-                    business_name = excluded.business_name,
-                    address = excluded.address,
-                    last_query = excluded.last_query,
-                    last_seen_at = excluded.last_seen_at
-            """, (
-                place_id,
-                name,
-                address,
-                search_query,
-                timestamp,
-                timestamp,
-            ))
+    for place_id, name, address in items:
+        client.table("discovered_businesses").upsert(
+            {
+                "place_id": place_id,
+                "business_name": name,
+                "address": address,
+                "last_query": search_query,
+                "first_seen_at": timestamp,
+                "last_seen_at": timestamp,
+            },
+            on_conflict="place_id",
+        ).execute()
 
     return len(items)
 
@@ -1053,81 +493,38 @@ def record_discoveries(
 # LIST DISCOVERED BUSINESSES
 # =========================================================
 
-def list_discovered_businesses(
-    limit: int = 100,
-    query: str = "",
-) -> list[dict]:
-    """Return businesses discovered through search."""
-
+def list_discovered_businesses(limit: int = 100, query: str = "") -> list[dict]:
     limit = _safe_limit(limit)
     query = str(query or "").strip()
+    client = _get_client()
 
-    with get_connection() as conn:
+    q = client.table("discovered_businesses").select("*")
+    if query:
+        q = q.or_(
+            f"business_name.ilike.%{query}%,"
+            f"address.ilike.%{query}%,"
+            f"last_query.ilike.%{query}%"
+        )
 
-        _ensure_discovery_table(conn)
+    res = q.order("last_seen_at", desc=True).limit(limit).execute()
+    rows = res.data or []
 
-        if query:
-            search_term = f"%{query}%"
+    place_ids = [r["place_id"] for r in rows if r.get("place_id")]
+    analysed_set = set()
 
-            rows = conn.execute("""
-                SELECT
-                    discovered_businesses.place_id,
-                    discovered_businesses.business_name,
-                    discovered_businesses.address,
-                    discovered_businesses.last_query,
-                    discovered_businesses.first_seen_at,
-                    discovered_businesses.last_seen_at,
+    if place_ids:
+        leads_res = (
+            client.table("leads")
+            .select("place_id")
+            .in_("place_id", place_ids)
+            .execute()
+        )
+        analysed_set = {r["place_id"] for r in (leads_res.data or [])}
 
-                    leads.id AS lead_id
-
-                FROM discovered_businesses
-
-                LEFT JOIN leads
-                    ON discovered_businesses.place_id = leads.place_id
-
-                WHERE
-                    discovered_businesses.business_name LIKE ?
-                    OR discovered_businesses.address LIKE ?
-                    OR discovered_businesses.last_query LIKE ?
-
-                ORDER BY discovered_businesses.last_seen_at DESC
-
-                LIMIT ?
-            """, (
-                search_term,
-                search_term,
-                search_term,
-                limit,
-            )).fetchall()
-        else:
-            rows = conn.execute("""
-                SELECT
-                    discovered_businesses.place_id,
-                    discovered_businesses.business_name,
-                    discovered_businesses.address,
-                    discovered_businesses.last_query,
-                    discovered_businesses.first_seen_at,
-                    discovered_businesses.last_seen_at,
-
-                    leads.id AS lead_id
-
-                FROM discovered_businesses
-
-                LEFT JOIN leads
-                    ON discovered_businesses.place_id = leads.place_id
-
-                ORDER BY discovered_businesses.last_seen_at DESC
-
-                LIMIT ?
-            """, (limit,)).fetchall()
-
-        return [
-            {
-                **dict(row),
-                "is_analysed": row["lead_id"] is not None,
-            }
-            for row in rows
-        ]
+    return [
+        {**r, "is_analysed": r["place_id"] in analysed_set}
+        for r in rows
+    ]
 
 
 # =========================================================
@@ -1135,137 +532,62 @@ def list_discovered_businesses(
 # =========================================================
 
 def get_research_run(run_id: int) -> dict | None:
-    """Retrieve one specific research run."""
-
     run_id = _safe_id(run_id)
-
     if run_id is None:
         return None
 
-    with get_connection() as conn:
-
-        row = conn.execute("""
-            SELECT
-                research_runs.*,
-                leads.business_name,
-                leads.place_id,
-                leads.address,
-                leads.website,
-                leads.rating,
-                leads.user_rating_count
-
-            FROM research_runs
-
-            JOIN leads
-                ON research_runs.lead_id = leads.id
-
-            WHERE research_runs.id = ?
-        """, (run_id,)).fetchone()
-
-        if row is None:
-            return None
-
-        item = dict(row)
-
-        for key in [
-            "business_json",
-            "audit_json",
-            "analysis_json",
-            "scores_json",
-            "social_json",
-            "competitor_json",
-            "website_research_json",
-        ]:
-            value = item.pop(key, None)
-            item[key.replace("_json", "")] = _deserialize(value)
-
-        return _restore_business_data(item)
+    client = _get_client()
+    res = (
+        client.table("research_runs")
+        .select("*")
+        .eq("id", run_id)
+        .single()
+        .execute()
+    )
+    if not res.data:
+        return None
+    return _normalize_row(res.data)
 
 
 # =========================================================
 # DASHBOARD STATISTICS
 # =========================================================
 
-def get_dashboard_stats(
-    recent_limit: int = 8,
-) -> dict:
-    """Return dashboard statistics and recent research activity."""
-
+def get_dashboard_stats(recent_limit: int = 8) -> dict:
     recent_limit = _safe_limit(recent_limit, 8)
+    client = _get_client()
 
-    with get_connection() as conn:
+    leads_res = (
+        client.table("leads")
+        .select("id, business_name, address, scores_json, created_at, last_analyzed_at")
+        .order("last_analyzed_at", desc=True)
+        .order("id", desc=True)
+        .execute()
+    )
+    leads_rows = leads_res.data or []
 
-        _ensure_discovery_table(conn)
+    runs_res = (
+        client.table("research_runs")
+        .select("id, lead_id, search_query, scores_json, researched_at")
+        .order("researched_at", desc=True)
+        .order("id", desc=True)
+        .limit(recent_limit)
+        .execute()
+    )
+    run_rows = runs_res.data or []
 
-        discovered = conn.execute("""
-            SELECT COUNT(*)
-            FROM (
-                SELECT place_id FROM discovered_businesses
-                UNION
-                SELECT place_id FROM leads
-            )
-        """).fetchone()[0]
+    searches_res = (
+        client.table("search_history")
+        .select("search_query, result_count, searched_at")
+        .order("searched_at", desc=True)
+        .order("id", desc=True)
+        .limit(5)
+        .execute()
+    )
+    search_rows = searches_res.data or []
 
-        analysed = conn.execute(
-            "SELECT COUNT(*) FROM leads"
-        ).fetchone()[0]
-
-        saved_leads = analysed
-
-        total_runs = conn.execute(
-            "SELECT COUNT(*) FROM research_runs"
-        ).fetchone()[0]
-
-        total_searches = conn.execute(
-            "SELECT COUNT(*) FROM search_history"
-        ).fetchone()[0]
-
-        lead_rows = conn.execute("""
-            SELECT
-                id,
-                business_name,
-                address,
-                scores_json,
-                created_at,
-                last_analyzed_at
-            FROM leads
-            ORDER BY
-                COALESCE(last_analyzed_at, created_at) DESC,
-                id DESC
-        """).fetchall()
-
-        run_rows = conn.execute("""
-            SELECT
-                research_runs.id,
-                research_runs.lead_id,
-                leads.business_name,
-                leads.address,
-                research_runs.search_query,
-                research_runs.scores_json,
-                research_runs.researched_at
-            FROM research_runs
-
-            JOIN leads
-                ON research_runs.lead_id = leads.id
-
-            ORDER BY
-                research_runs.researched_at DESC,
-                research_runs.id DESC
-
-            LIMIT ?
-        """, (recent_limit,)).fetchall()
-
-        search_rows = conn.execute("""
-            SELECT
-                search_query,
-                result_count,
-                searched_at
-            FROM search_history
-            ORDER BY searched_at DESC, id DESC
-            LIMIT 5
-        """).fetchall()
-
-    leads = []
+    discovered_res = client.table("discovered_businesses").select("place_id").execute()
+    discovered = len(discovered_res.data or [])
 
     opportunity_distribution = {
         "high": 0,
@@ -1273,20 +595,17 @@ def get_dashboard_stats(
         "low": 0,
         "unavailable": 0,
     }
-
     opportunity_scores = []
+    leads = []
 
-    for row in lead_rows:
-
+    for row in leads_rows:
         item = dict(row)
-
-        scores = _deserialize(
-            item.pop("scores_json", None)
-        )
-
-        if not isinstance(scores, dict):
-            scores = {}
-
+        scores = item.pop("scores_json", {}) or {}
+        if isinstance(scores, str):
+            try:
+                scores = json.loads(scores)
+            except Exception:
+                scores = {}
         item["scores"] = scores
 
         score = scores.get(
@@ -1300,56 +619,44 @@ def get_dashboard_stats(
             and 0 <= score <= 100
         ):
             opportunity_scores.append(score)
-
             if score >= 70:
                 opportunity_distribution["high"] += 1
-
             elif score >= 40:
                 opportunity_distribution["medium"] += 1
-
             else:
                 opportunity_distribution["low"] += 1
-
         else:
             opportunity_distribution["unavailable"] += 1
 
         leads.append(item)
 
     recent_runs = []
-
     for row in run_rows:
         item = dict(row)
-        item["scores"] = _deserialize(
-            item.pop("scores_json", None)
-        )
+        scores = item.pop("scores_json", {}) or {}
+        if isinstance(scores, str):
+            try:
+                scores = json.loads(scores)
+            except Exception:
+                scores = {}
+        item["scores"] = scores
         recent_runs.append(item)
 
     average_opportunity = (
-        round(
-            sum(opportunity_scores) / len(opportunity_scores),
-            1,
-        )
+        round(sum(opportunity_scores) / len(opportunity_scores), 1)
         if opportunity_scores
         else None
     )
 
     return {
         "discovered": int(discovered),
-        "analysed": int(analysed),
-        "saved_leads": int(saved_leads),
-
-        "total_runs": int(total_runs),
-        "total_searches": int(total_searches),
-
+        "analysed": len(leads),
+        "saved_leads": len(leads),
+        "total_runs": len(run_rows),
+        "total_searches": len(search_rows),
         "opportunity_distribution": opportunity_distribution,
-
         "average_marketing_opportunity": average_opportunity,
-
         "leads": leads,
         "recent_runs": recent_runs,
-
-        "recent_searches": [
-            dict(row)
-            for row in search_rows
-        ],
+        "recent_searches": search_rows,
     }
